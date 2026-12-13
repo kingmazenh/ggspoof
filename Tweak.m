@@ -19,6 +19,15 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
 @implementation GGMenu
 
 + (void)attach:(NSNotification *)n {
+    // رسالة تأكيد مؤقتة (احذفها بعد ما تتأكد)
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *test = [UIAlertController alertControllerWithTitle:@"نسخة جديدة" message:@"الكود الجديد اشتغل" preferredStyle:UIAlertControllerStyleAlert];
+        [test addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+        while (root.presentedViewController) root = root.presentedViewController;
+        [root presentViewController:test animated:YES completion:nil];
+    });
+
     static BOOL added;
     if (added) return;
     added = YES;
@@ -79,8 +88,7 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (name.length) {
                 [D setObject:name forKey:@"gg_fake"];
-                // غيّر "Lame" للاسم اللي تبي تستبدله حالياً في التيليجرام
-                [D setObject:@"Lame" forKey:@"gg_real"];
+                [D setObject:@"Lame" forKey:@"gg_real"]; // غيّر "Lame" حسب الحاجة
             }
             if (bio.length) {
                 [D setObject:bio forKey:@"tg_bio"];
