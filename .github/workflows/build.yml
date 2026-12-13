@@ -1,0 +1,19 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install make ldid
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          export THEOS="$HOME/theos"
+          ln -s "$(xcrun --sdk iphoneos --show-sdk-path)" "$THEOS/sdks/iPhoneOS$(xcrun --sdk iphoneos --show-sdk-version).sdk"
+          gmake FINALPACKAGE=1
+          mkdir out
+          cp .theos/obj/GGSpoof.dylib out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GGSpoof
+          path: out/GGSpoof.dylib
