@@ -1,13 +1,14 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+
 #define D [NSUserDefaults standardUserDefaults]
 
 static id (*orig)(id, SEL, NSString *, NSDictionary *);
 static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
-    NSString *r = [D stringForKey:@"gg_real"];
-    NSString *f = [D stringForKey:@"gg_fake"];
-    if (r.length && f.length && [s containsString:r]) {
-        s = [s stringByReplacingOccurrencesOfString:r withString:f];
+    NSString *real = [D stringForKey:@"gg_real"];
+    NSString *fake = [D stringForKey:@"gg_fake"];
+    if (real.length && fake.length && [s containsString:real]) {
+        s = [s stringByReplacingOccurrencesOfString:real withString:fake];
     }
     return orig(self, _cmd, s, a);
 }
@@ -23,107 +24,112 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
     added = YES;
     UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(open:)];
     g.numberOfTouchesRequired = 3;
+    g.minimumPressDuration = 0.6;
     [(UIWindow *)n.object addGestureRecognizer:g];
 }
 
 + (void)open:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
-    UIViewController *vc = ((UIWindow *)g.view).rootViewController;
-
-    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"Spoof" message:nil preferredStyle:UIAlertControllerStyleAlert];
-    for (NSString *k in @[@"gg_real", @"gg_fake", @"tg_username"]) {
-        [al addTextFieldWithConfigurationHandler:^(UITextField *t) {
-            t.placeholder = k;
-            t.text = [D stringForKey:k];
-        }];
-    }
-
-    [al addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *_) {
-        [D setObject:al.textFields[0].text forKey:@"gg_real"];
-        [D setObject:al.textFields[1].text forKey:@"gg_fake"];
-        [D setObject:al.textFields[2].text forKey:@"tg_username"];
-        [D synchronize];
-    }]];
-
-    [al addAction:[UIAlertAction actionWithTitle:@"Fetch Telegram" style:UIAlertActionStyleDefault handler:^(UIAlertAction *_) {
-        NSString *user = al.textFields[2].text;
-        if (!user.length) user = [D stringForKey:@"tg_username"];
-        if (user.length) [self fetchTelegram:user from:vc];
-    }]];
-
-    [al addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [vc presentViewController:al animated:YES completion:nil];
+    [self showMenu];
 }
 
-+ (void)fetchTelegram:(NSString *)username from:(UIViewController *)vc {
-    username = [username stringByReplacingOccurrencesOfString:@"@" withString:@""];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://t.me/%@", username]];
-
-    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *res, NSError *err) {
-        if (err || !data) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self showAlert:@"خطأ" msg:err.localizedDescription ?: @"فشل الجلب" on:vc];
-            });
-            return;
++ (void)showMenu {
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"Telegram Spoof" message:@"أدخل اليوزر فقط" preferredStyle:UIAlertControllerStyleAlert];
+    
+    [al addTextFieldWithConfigurationHandler:^(UITextField *t) {
+        t.placeholder = @"username (بدون @)";
+        t.text = [D stringForKey:@"tg_username"];
+        t.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        t.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    
+    [al addAction:[UIAlertAction actionWithTitle:@"جلب وتطبيق الكل" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        NSString *username = al.textFields[0].text;
+        if (username.length) {
+            username = [username stringByReplacingOccurrencesOfString:@"@" withString:@""];
+            [D setObject:username forKey:@"tg_username"];
+            [self fetchAndApply:username];
         }
+    }]];
+    
+    [al addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+    
+    UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+    while (root.presentedViewController) root = root.presentedViewController;
+    [root presentViewController:al animated:YES completion:nil];
+}
+
++ (void)fetchAndApply:(NSString *)username {
+    NSString *urlStr = [NSString stringWithFormat:@"https://t.me/%@", username];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) return;
+    
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *res, NSError *err) {
+        if (!data) return;
         NSString *html = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (!html) return;
-
-        NSString *name = [self extractMeta:html key:@"og:title"] ?: [self extractClass:html class:@"tgme_page_title"];
-        NSString *bio  = [self extractMeta:html key:@"og:description"] ?: [self extractClass:html class:@"tgme_page_description"];
-        NSString *avatarURL = [self extractMeta:html key:@"og:image"];
-
-        name = [[name stringByReplacingOccurrencesOfString:@"✔" withString:@""] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        bio  = [bio stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-
+        
+        NSString *name = [self extract:html pattern:@"<div class=\"tgme_page_title\">(.*?)</div>"];
+        NSString *bio  = [self extract:html pattern:@"<div class=\"tgme_page_description\">(.*?)</div>"];
+        NSString *avatarURL = [self extract:html pattern:@"<img class=\"tgme_page_photo_image\" src=\"(.*?)\""];
+        
+        name = [self clean:name];
+        bio  = [self clean:bio];
+        
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSString *msg = [NSString stringWithFormat:@"الاسم: %@\n\nالبايو: %@\n\nالأفاتار: %@", name ?: @"—", bio ?: @"—", avatarURL ?: @"—"];
-            UIAlertController *info = [UIAlertController alertControllerWithTitle:@"تم الجلب" message:msg preferredStyle:UIAlertControllerStyleAlert];
-
-            if (name) [info addAction:[UIAlertAction actionWithTitle:@"حط الاسم في Fake" style:UIAlertActionStyleDefault handler:^(UIAlertAction *_) {
-                [D setObject:name forKey:@"gg_fake"]; [D synchronize];
-            }]];
-            if (bio) [info addAction:[UIAlertAction actionWithTitle:@"حط البايو في Fake" style:UIAlertActionStyleDefault handler:^(UIAlertAction *_) {
-                [D setObject:bio forKey:@"gg_fake"]; [D synchronize];
-            }]];
-            if (avatarURL) [info addAction:[UIAlertAction actionWithTitle:@"حمل الأفاتار" style:UIAlertActionStyleDefault handler:^(UIAlertAction *_) {
+            if (name.length) {
+                [D setObject:name forKey:@"gg_fake"];
+                [D setObject:@"Lame" forKey:@"gg_real"]; // غيّر هذا حسب الاسم اللي تبيه تستبدله حالياً
+            }
+            if (bio.length) {
+                // يمكنك حفظ البايو في مفتاح منفصل إذا تبي تستخدمه لاحقاً
+                [D setObject:bio forKey:@"tg_bio"];
+            }
+            if (avatarURL.length) {
                 [self downloadAvatar:avatarURL];
-            }]];
-            [info addAction:[UIAlertAction actionWithTitle:@"تمام" style:UIAlertActionStyleCancel handler:nil]];
-            [vc presentViewController:info animated:YES completion:nil];
+            }
+            
+            UIAlertController *done = [UIAlertController alertControllerWithTitle:@"تم" message:[NSString stringWithFormat:@"الاسم: %@\nالبايو: %@", name ?: @"—", bio ?: @"—"] preferredStyle:UIAlertControllerStyleAlert];
+            [done addAction:[UIAlertAction actionWithTitle:@"تمام" style:UIAlertActionStyleDefault handler:nil]];
+            UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+            while (root.presentedViewController) root = root.presentedViewController;
+            [root presentViewController:done animated:YES completion:nil];
         });
     }] resume];
 }
 
-+ (NSString *)extractMeta:(NSString *)html key:(NSString *)key {
-    NSString *pattern = [NSString stringWithFormat:@"<meta\\s+property=\"%@\"\\s+content=\"([^\"]*)\"", key];
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:nil];
-    NSTextCheckingResult *m = [re firstMatchInString:html options:0 range:NSMakeRange(0, html.length)];
-    return (m.numberOfRanges > 1) ? [html substringWithRange:[m rangeAtIndex:1]] : nil;
++ (NSString *)extract:(NSString *)html pattern:(NSString *)pattern {
+    NSError *error;
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionDotMatchesLineSeparators error:&error];
+    NSTextCheckingResult *match = [regex firstMatchInString:html options:0 range:NSMakeRange(0, html.length)];
+    if (match && match.numberOfRanges > 1) {
+        return [html substringWithRange:[match rangeAtIndex:1]];
+    }
+    return nil;
 }
 
-+ (NSString *)extractClass:(NSString *)html class:(NSString *)cls {
-    NSString *pattern = [NSString stringWithFormat:@"class=\"%@\"[^>]*>\\s*([^<]+)", cls];
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
-    NSTextCheckingResult *m = [re firstMatchInString:html options:0 range:NSMakeRange(0, html.length)];
-    return (m.numberOfRanges > 1) ? [[html substringWithRange:[m rangeAtIndex:1]] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : nil;
++ (NSString *)clean:(NSString *)str {
+    if (!str) return nil;
+    str = [str stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"];
+    str = [str stringByReplacingOccurrencesOfString:@"&lt;" withString:@"<"];
+    str = [str stringByReplacingOccurrencesOfString:@"&gt;" withString:@">"];
+    str = [str stringByReplacingOccurrencesOfString:@"&quot;" withString:@"\""];
+    str = [str stringByReplacingOccurrencesOfString:@"&#39;" withString:@"'"];
+    str = [str stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return str;
 }
 
 + (void)downloadAvatar:(NSString *)urlStr {
+    if ([urlStr hasPrefix:@"data:"]) return; // نتجاهل الـ data URI
     NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) return;
+    
     [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *res, NSError *err) {
         if (!data) return;
         NSString *path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"tg_avatar.jpg"];
         [data writeToFile:path atomically:YES];
         [D setObject:path forKey:@"tg_avatar_path"];
-        [D synchronize];
     }] resume];
-}
-
-+ (void)showAlert:(NSString *)title msg:(NSString *)msg on:(UIViewController *)vc {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [vc presentViewController:a animated:YES completion:nil];
 }
 
 @end
@@ -132,10 +138,10 @@ __attribute__((constructor)) static void start(void) {
     Class c = NSClassFromString(@"NSConcreteAttributedString");
     SEL s = @selector(initWithString:attributes:);
     Method m = class_getInstanceMethod(c, s);
-    if (!m) return;
-    orig = (void *)method_getImplementation(m);
-    if (!class_addMethod(c, s, (IMP)repl, method_getTypeEncoding(m)))
-        method_setImplementation(m, (IMP)repl);
-
+    if (m) {
+        orig = (void *)method_getImplementation(m);
+        if (!class_addMethod(c, s, (IMP)repl, method_getTypeEncoding(m)))
+            method_setImplementation(m, (IMP)repl);
+    }
     [[NSNotificationCenter defaultCenter] addObserver:[GGMenu class] selector:@selector(attach:) name:UIWindowDidBecomeKeyNotification object:nil];
 }
