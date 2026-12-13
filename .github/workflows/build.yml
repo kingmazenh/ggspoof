@@ -7,7 +7,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           mkdir out
-          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -dynamiclib -fno-objc-arc -fblocks -framework Foundation -framework UIKit -install_name @rpath/GGSpoof.dylib Tweak.m -o out/GGSpoof.dylib
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -fblocks -framework Foundation -framework UIKit -install_name @rpath/GGSpoof.dylib Tweak.m -o out/GGSpoof.dylib
           codesign -f -s - out/GGSpoof.dylib
       - uses: actions/upload-artifact@v4
         with:
