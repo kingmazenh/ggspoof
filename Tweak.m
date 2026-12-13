@@ -19,21 +19,12 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
 @implementation GGMenu
 
 + (void)attach:(NSNotification *)n {
-    // رسالة تأكيد مؤقتة (احذفها بعد ما تتأكد)
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIAlertController *test = [UIAlertController alertControllerWithTitle:@"نسخة جديدة" message:@"الكود الجديد اشتغل" preferredStyle:UIAlertControllerStyleAlert];
-        [test addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
-        while (root.presentedViewController) root = root.presentedViewController;
-        [root presentViewController:test animated:YES completion:nil];
-    });
-
     static BOOL added;
     if (added) return;
     added = YES;
     UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(open:)];
     g.numberOfTouchesRequired = 3;
-    g.minimumPressDuration = 0.6;
+    g.minimumPressDuration = 0.5;
     [(UIWindow *)n.object addGestureRecognizer:g];
 }
 
@@ -50,10 +41,11 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
         t.text = [D stringForKey:@"tg_username"];
         t.autocapitalizationType = UITextAutocapitalizationTypeNone;
         t.autocorrectionType = UITextAutocorrectionTypeNo;
+        t.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
     
     [al addAction:[UIAlertAction actionWithTitle:@"جلب وتطبيق الكل" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-        NSString *username = al.textFields[0].text;
+        NSString *username = [al.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (username.length) {
             username = [username stringByReplacingOccurrencesOfString:@"@" withString:@""];
             [D setObject:username forKey:@"tg_username"];
@@ -78,9 +70,15 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
         NSString *html = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (!html) return;
         
-        NSString *name = [self extract:html pattern:@"<div class=\"tgme_page_title\">(.*?)</div>"];
-        NSString *bio  = [self extract:html pattern:@"<div class=\"tgme_page_description\">(.*?)</div>"];
-        NSString *avatarURL = [self extract:html pattern:@"<img class=\"tgme_page_photo_image\" src=\"(.*?)\""];
+        // أفضل طريقة: og: meta tags
+        NSString *name = [self extractMeta:html property:@"og:title"];
+        NSString *bio  = [self extractMeta:html property:@"og:description"];
+        NSString *avatarURL = [self extractMeta:html property:@"og:image"];
+        
+        // احتياط لو الـ og ما اشتغل
+        if (!name.length) name = [self extractDiv:html className:@"tgme_page_title"];
+        if (!bio.length)  bio  = [self extractDiv:html className:@"tgme_page_description"];
+        if (!avatarURL.length) avatarURL = [self extractAvatar:html];
         
         name = [self clean:name];
         bio  = [self clean:bio];
@@ -88,7 +86,8 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (name.length) {
                 [D setObject:name forKey:@"gg_fake"];
-                [D setObject:@"Lame" forKey:@"gg_real"]; // غيّر "Lame" حسب الحاجة
+                // غيّر "Lame" للاسم اللي تبي تستبدله حالياً
+                [D setObject:@"Lame" forKey:@"gg_real"];
             }
             if (bio.length) {
                 [D setObject:bio forKey:@"tg_bio"];
@@ -97,7 +96,9 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
                 [self downloadAvatar:avatarURL];
             }
             
-            NSString *msg = [NSString stringWithFormat:@"الاسم: %@\nالبايو: %@", name ?: @"—", bio ?: @"—"];
+            NSString *msg = [NSString stringWithFormat:@"الاسم: %@\nالبايو: %@", 
+                             name.length ? name : @"—", 
+                             bio.length ? bio : @"—"];
             UIAlertController *done = [UIAlertController alertControllerWithTitle:@"تم الجلب" message:msg preferredStyle:UIAlertControllerStyleAlert];
             [done addAction:[UIAlertAction actionWithTitle:@"تمام" style:UIAlertActionStyleDefault handler:nil]];
             UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
@@ -107,9 +108,36 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
     }] resume];
 }
 
-+ (NSString *)extract:(NSString *)html pattern:(NSString *)pattern {
++ (NSString *)extractMeta:(NSString *)html property:(NSString *)prop {
+    NSString *pattern = [NSString stringWithFormat:@"<meta[^>]*property=\"%@\"[^>]*content=\"([^\"]*)\"", prop];
     NSError *error = nil;
-    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionDotMatchesLineSeparators error:&error];
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:&error];
+    if (!regex) return nil;
+    NSTextCheckingResult *match = [regex firstMatchInString:html options:0 range:NSMakeRange(0, html.length)];
+    if (match && match.numberOfRanges > 1) {
+        return [html substringWithRange:[match rangeAtIndex:1]];
+    }
+    return nil;
+}
+
++ (NSString *)extractDiv:(NSString *)html className:(NSString *)className {
+    NSString *pattern = [NSString stringWithFormat:@"<div[^>]*class=\"[^\"]*%@[^\"]*\"[^>]*>(.*?)</div>", className];
+    NSError *error = nil;
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionDotMatchesLineSeparators | NSRegularExpressionCaseInsensitive error:&error];
+    if (!regex) return nil;
+    NSTextCheckingResult *match = [regex firstMatchInString:html options:0 range:NSMakeRange(0, html.length)];
+    if (match && match.numberOfRanges > 1) {
+        NSString *raw = [html substringWithRange:[match rangeAtIndex:1]];
+        NSRegularExpression *tagRegex = [NSRegularExpression regularExpressionWithPattern:@"<[^>]+>" options:0 error:nil];
+        return [tagRegex stringByReplacingMatchesInString:raw options:0 range:NSMakeRange(0, raw.length) withTemplate:@""];
+    }
+    return nil;
+}
+
++ (NSString *)extractAvatar:(NSString *)html {
+    NSString *pattern = @"<img[^>]*class=\"[^\"]*tgme_page_photo_image[^\"]*\"[^>]*src=\"([^\"]+)\"";
+    NSError *error = nil;
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:&error];
     if (!regex) return nil;
     NSTextCheckingResult *match = [regex firstMatchInString:html options:0 range:NSMakeRange(0, html.length)];
     if (match && match.numberOfRanges > 1) {
@@ -121,12 +149,9 @@ static id repl(id self, SEL _cmd, NSString *s, NSDictionary *a) {
 + (NSString *)clean:(NSString *)str {
     if (!str) return nil;
     NSDictionary *entities = @{
-        @"&amp;": @"&",
-        @"&lt;": @"<",
-        @"&gt;": @">",
-        @"&quot;": @"\"",
-        @"&#39;": @"'",
-        @"&nbsp;": @" "
+        @"&amp;": @"&", @"&lt;": @"<", @"&gt;": @">",
+        @"&quot;": @"\"", @"&#39;": @"'", @"&nbsp;": @" ",
+        @"&#x27;": @"'", @"&apos;": @"'"
     };
     for (NSString *key in entities) {
         str = [str stringByReplacingOccurrencesOfString:key withString:entities[key]];
